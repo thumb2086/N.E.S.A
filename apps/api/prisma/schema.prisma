@@ -1,0 +1,374 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model Company {
+  id                 String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name               String    @db.VarChar(100)
+  slug               String    @unique @db.VarChar(50)
+  ownerId            String?   @map("owner_id") @db.VarChar(36)
+  totalPool          Int       @default(1000000) @map("total_pool")
+  status             String    @default("ACTIVE") @db.VarChar(10)
+  strategyApproved   Boolean   @default(false) @map("strategy_approved")
+  strategyApprovedAt DateTime? @map("strategy_approved_at") @db.Timestamptz(6)
+  billingCycleType   String    @default("calendar_month") @map("billing_cycle_type") @db.VarChar(20)
+  billingTimezone    String    @default("UTC") @map("billing_timezone") @db.VarChar(50)
+  billingDayOfMonth  Int?      @map("billing_day_of_month")
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  agents       Agent[]
+  workOrders   WorkOrder[]
+  approvals    Approval[]
+  costEvents   CostEvent[]
+  goals        Goal[]
+  companyGoals CompanyGoal[]
+
+  @@map("companies")
+}
+
+model Agent {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId           String?   @map("company_id") @db.Uuid
+  callsign            String    @unique @db.VarChar(20)
+  displayName         String?   @map("display_name") @db.VarChar(50)
+  tier                String    @db.Char(1)
+  roleCode            String    @map("role_code") @db.VarChar(20)
+  llmModel            String    @map("llm_model") @db.VarChar(50)
+  systemPrompt        String?   @map("system_prompt")
+  tokenBudget         Int       @default(500000) @map("token_budget")
+  tokenUsed           Int       @default(0) @map("token_used")
+  tokenReserved       Int       @default(0) @map("token_reserved")
+  budgetCycle         String    @default("weekly") @map("budget_cycle") @db.VarChar(10)
+  budgetResetAt       DateTime? @map("budget_reset_at") @db.Timestamptz(6)
+  entropy             Int       @default(0) @db.SmallInt
+  status              String    @default("IDLE") @db.VarChar(12)
+  adapterType         String    @default("claude_local") @map("adapter_type") @db.VarChar(30)
+  adapterConfig       Json      @default("{}") @map("adapter_config")
+  sessionId           String?   @map("session_id") @db.VarChar(200)
+  spawnedBy           String?   @map("spawned_by") @db.Uuid
+  spawnTicket         String?   @map("spawn_ticket") @db.VarChar(20)
+  scheduleType        String    @default("event_driven") @map("schedule_type") @db.VarChar(15)
+  scheduleCron        String?   @map("schedule_cron") @db.VarChar(50)
+  scheduleTz          String    @default("UTC") @map("schedule_tz") @db.VarChar(50)
+  lastHeartbeat       DateTime? @map("last_heartbeat") @db.Timestamptz(6)
+  nextHeartbeat       DateTime? @map("next_heartbeat") @db.Timestamptz(6)
+  lastActiveAt        DateTime? @map("last_active_at") @db.Timestamptz(6)
+  totalTasksCompleted Int       @default(0) @map("total_tasks_completed")
+  totalTasksFailed    Int       @default(0) @map("total_tasks_failed")
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company             Company?       @relation(fields: [companyId], references: [id])
+  parent              Agent?         @relation("AgentSpawnTree", fields: [spawnedBy], references: [id])
+  children            Agent[]        @relation("AgentSpawnTree")
+  sentLogs            NesaBusLog[]    @relation("SenderLogs")
+  createdWorkOrders   WorkOrder[]     @relation("CreatedWorkOrders")
+  assignedWorkOrders  WorkOrder[]     @relation("AssignedWorkOrders")
+  checkedOutWorkOrders WorkOrder[]    @relation("CheckedOutWorkOrders")
+  comments            IssueComment[]
+  requestedApprovals  Approval[]      @relation("RequestedApprovals")
+  costEvents          CostEvent[]
+  systemEvents        SystemEvent[]
+  activityEntries     ActivityTrail[]
+  skills              AgentSkill[]
+  ownedGoals          Goal[]
+
+  @@index([status], map: "idx_agents_status")
+  @@index([tier], map: "idx_agents_tier")
+  @@index([companyId], map: "idx_agents_company")
+  @@map("agents")
+}
+
+model NesaBusLog {
+  logId            String    @id @default(dbgenerated("gen_random_uuid()")) @map("log_id") @db.Uuid
+  senderId         String?   @map("sender_id") @db.Uuid
+  senderCallsign   String    @map("sender_callsign") @db.VarChar(20)
+  targetCallsign   String    @map("target_callsign") @db.VarChar(30)
+  intent           String    @db.VarChar(5)
+  actions          String[]
+  contextRefs      String[]  @map("context_refs")
+  priority         Int       @default(5) @db.SmallInt
+  rawPacket        String    @map("raw_packet")
+  llmResponse      String?   @map("llm_response")
+  promptTokens     Int       @default(0) @map("prompt_tokens")
+  completionTokens Int       @default(0) @map("completion_tokens")
+  costUsd          Decimal   @default(0) @map("cost_usd") @db.Decimal(10, 6)
+  processed        Boolean   @default(false)
+  processingAt     DateTime? @map("processing_at") @db.Timestamptz(6)
+  processedAt      DateTime? @map("processed_at") @db.Timestamptz(6)
+  errorMessage     String?   @map("error_message")
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  sender       Agent?        @relation("SenderLogs", fields: [senderId], references: [id])
+  systemEvents SystemEvent[]
+
+  @@index([processed, priority(sort: Desc), createdAt], map: "idx_nesabus_unprocessed")
+  @@index([targetCallsign, processed], map: "idx_nesabus_target")
+  @@map("nesabus_logs")
+}
+
+model WorkOrder {
+  ticketId        String    @id @map("ticket_id") @db.VarChar(20)
+  companyId       String?   @map("company_id") @db.Uuid
+  goalId          String?   @map("goal_id") @db.Uuid
+  title           String    @db.VarChar(200)
+  description     String?
+  creatorId       String?   @map("creator_id") @db.Uuid
+  assigneeId      String?   @map("assignee_id") @db.Uuid
+  contextHash     String?   @map("context_hash") @db.VarChar(64)
+  contextRefs     String[]  @map("context_refs")
+  status          String    @default("PENDING") @db.VarChar(15)
+  priority        Int       @default(5) @db.SmallInt
+  estimatedTokens Int?      @map("estimated_tokens")
+  actualTokens    Int?      @map("actual_tokens")
+  dueAt           DateTime? @map("due_at") @db.Timestamptz(6)
+  startedAt       DateTime? @map("started_at") @db.Timestamptz(6)
+  completedAt     DateTime? @map("completed_at") @db.Timestamptz(6)
+  output          String?
+  failureReason   String?   @map("failure_reason")
+  parentTicket    String?   @map("parent_ticket") @db.VarChar(20)
+  checkedOutBy    String?   @map("checked_out_by") @db.Uuid
+  checkedOutAt    DateTime? @map("checked_out_at") @db.Timestamptz(6)
+  checkoutRunId   String?   @map("checkout_run_id") @db.Uuid
+  blockedReason   String?   @map("blocked_reason")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company      Company?        @relation(fields: [companyId], references: [id])
+  goal         Goal?           @relation(fields: [goalId], references: [id])
+  creator      Agent?          @relation("CreatedWorkOrders", fields: [creatorId], references: [id])
+  assignee     Agent?          @relation("AssignedWorkOrders", fields: [assigneeId], references: [id])
+  checkedOutByAgent Agent?     @relation("CheckedOutWorkOrders", fields: [checkedOutBy], references: [id])
+  parent       WorkOrder?      @relation("WorkOrderTree", fields: [parentTicket], references: [ticketId])
+  children     WorkOrder[]     @relation("WorkOrderTree")
+  comments     IssueComment[]
+  turns        WorkOrderTurn[]
+  costEvents   CostEvent[]
+
+  @@index([status], map: "idx_workorders_status")
+  @@index([assigneeId, status], map: "idx_workorders_assignee")
+  @@index([assigneeId, status, priority(sort: Desc), createdAt], map: "idx_workorders_priority")
+  @@index([goalId], map: "idx_work_orders_goal")
+  @@map("work_orders")
+}
+
+model WorkOrderTurn {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ticketId        String   @map("ticket_id") @db.VarChar(20)
+  runId           String?  @map("run_id") @db.Uuid
+  turnNumber      Int      @map("turn_number")
+  promptSummary   String?  @map("prompt_summary")
+  outputSummary   String?  @map("output_summary")
+  nesaPacketsOut  String[] @map("nesa_packets_out")
+  checkpointHash  String?  @map("checkpoint_hash") @db.VarChar(64)
+  checkpointNote  String?  @map("checkpoint_note")
+  inputTokens     Int      @default(0) @map("input_tokens")
+  outputTokens    Int      @default(0) @map("output_tokens")
+  costCents       Int      @default(0) @map("cost_cents")
+  decision        String   @db.VarChar(15)
+  decisionReason  String?  @map("decision_reason")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  workOrder WorkOrder @relation(fields: [ticketId], references: [ticketId], onDelete: Cascade)
+
+  @@index([ticketId, turnNumber], map: "idx_turns_ticket")
+  @@map("work_order_turns")
+}
+
+model MetaIndexDoc {
+  docTag        String    @id @map("doc_tag") @db.VarChar(50)
+  title         String    @db.VarChar(200)
+  content       String
+  contentVector Unsupported("vector(1536)")? @map("content_vector")
+  version       String    @default("1.0") @db.VarChar(20)
+  previousTag   String?   @map("previous_tag") @db.VarChar(50)
+  accessTier    String    @default("E") @map("access_tier") @db.Char(1)
+  accessCount   Int       @default(0) @map("access_count")
+  lastAccessed  DateTime? @map("last_accessed") @db.Timestamptz(6)
+  createdBy     String?   @map("created_by") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("metaindex_docs")
+}
+
+model SystemEvent {
+  eventId       String   @id @default(dbgenerated("gen_random_uuid()")) @map("event_id") @db.Uuid
+  eventType     String   @map("event_type") @db.VarChar(30)
+  severity      String   @default("INFO") @db.VarChar(10)
+  relatedAgent  String?  @map("related_agent") @db.Uuid
+  relatedTicket String?  @map("related_ticket") @db.VarChar(20)
+  relatedLog    String?  @map("related_log") @db.Uuid
+  message       String
+  metadata      Json?
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  agent Agent?      @relation(fields: [relatedAgent], references: [id])
+  log   NesaBusLog? @relation(fields: [relatedLog], references: [logId])
+
+  @@index([severity, createdAt(sort: Desc)], map: "idx_sysevents_severity")
+  @@index([relatedAgent, createdAt(sort: Desc)], map: "idx_sysevents_agent")
+  @@map("system_events")
+}
+
+model CostEvent {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId          String   @map("company_id") @db.Uuid
+  agentId            String   @map("agent_id") @db.Uuid
+  runId              String?  @map("run_id") @db.Uuid
+  ticketId           String?  @map("ticket_id") @db.VarChar(20)
+  provider           String   @db.VarChar(20)
+  model              String   @db.VarChar(50)
+  inputTokens        Int      @default(0) @map("input_tokens")
+  outputTokens       Int      @default(0) @map("output_tokens")
+  costCents          Int      @default(0) @map("cost_cents")
+  billingPeriodStart DateTime @default(dbgenerated("date_trunc('month', now())")) @map("billing_period_start") @db.Timestamptz(6)
+  billingPeriodEnd   DateTime @default(dbgenerated("date_trunc('month', now()) + interval '1 month'")) @map("billing_period_end") @db.Timestamptz(6)
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company   Company    @relation(fields: [companyId], references: [id])
+  agent     Agent      @relation(fields: [agentId], references: [id])
+  workOrder WorkOrder? @relation(fields: [ticketId], references: [ticketId])
+
+  @@index([agentId, billingPeriodStart], map: "idx_cost_events_agent")
+  @@index([companyId, billingPeriodStart], map: "idx_cost_events_company")
+  @@index([ticketId], map: "idx_cost_events_ticket")
+  @@index([billingPeriodStart, createdAt(sort: Desc)], map: "idx_cost_events_period")
+  @@map("cost_events")
+}
+
+model Approval {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId      String    @map("company_id") @db.Uuid
+  type           String    @db.VarChar(30)
+  status         String    @default("pending") @db.VarChar(25)
+  requestedBy    String    @map("requested_by") @db.Uuid
+  reviewedBy     String?   @map("reviewed_by") @db.VarChar(36)
+  payload        Json
+  reviewNote     String?   @map("review_note")
+  parentId       String?   @map("parent_id") @db.Uuid
+  linkedTickets  String[]  @map("linked_tickets")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  reviewedAt     DateTime? @map("reviewed_at") @db.Timestamptz(6)
+  resubmittedAt  DateTime? @map("resubmitted_at") @db.Timestamptz(6)
+
+  company   Company    @relation(fields: [companyId], references: [id])
+  requester Agent      @relation("RequestedApprovals", fields: [requestedBy], references: [id])
+  parent    Approval?  @relation("ApprovalRevision", fields: [parentId], references: [id])
+  children  Approval[] @relation("ApprovalRevision")
+
+  @@index([companyId, status], map: "idx_approvals_status")
+  @@index([type, status], map: "idx_approvals_type")
+  @@map("approvals")
+}
+
+model IssueComment {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ticketId    String   @map("ticket_id") @db.VarChar(20)
+  authorId    String?  @map("author_id") @db.Uuid
+  authorType  String   @default("agent") @map("author_type") @db.VarChar(10)
+  body        String
+  mentions    String[]
+  runId       String?  @map("run_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  workOrder WorkOrder @relation(fields: [ticketId], references: [ticketId], onDelete: Cascade)
+  author    Agent?    @relation(fields: [authorId], references: [id])
+
+  @@index([ticketId, createdAt], map: "idx_comments_ticket")
+  @@map("issue_comments")
+}
+
+model ActivityTrail {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  actorType   String   @map("actor_type") @db.VarChar(10)
+  actorId     String?  @map("actor_id") @db.Uuid
+  actorLabel  String?  @map("actor_label") @db.VarChar(50)
+  action      String   @db.VarChar(50)
+  entityType  String   @map("entity_type") @db.VarChar(20)
+  entityId    String   @map("entity_id") @db.VarChar(100)
+  beforeState Json?    @map("before_state")
+  afterState  Json?    @map("after_state")
+  runId       String?  @map("run_id") @db.Uuid
+  ticketId    String?  @map("ticket_id") @db.VarChar(20)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  actor Agent? @relation(fields: [actorId], references: [id])
+
+  @@index([entityType, entityId, createdAt(sort: Desc)], map: "idx_activity_entity")
+  @@index([actorId, createdAt(sort: Desc)], map: "idx_activity_actor")
+  @@index([ticketId, createdAt(sort: Desc)], map: "idx_activity_ticket")
+  @@index([createdAt(sort: Desc)], map: "idx_activity_created")
+  @@map("activity_trail")
+}
+
+model CompanyGoal {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId   String   @map("company_id") @db.Uuid
+  title       String   @db.VarChar(200)
+  description String?
+  status      String   @default("ACTIVE") @db.VarChar(15)
+  targetDate  DateTime? @map("target_date") @db.Date
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id])
+  goals   Goal[]
+
+  @@map("company_goals")
+}
+
+model Goal {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId     String   @map("company_id") @db.Uuid
+  companyGoalId String   @map("company_goal_id") @db.Uuid
+  parentGoalId  String?  @map("parent_goal_id") @db.Uuid
+  title         String   @db.VarChar(200)
+  description   String?
+  status        String   @default("ACTIVE") @db.VarChar(15)
+  priority      Int      @default(5) @db.SmallInt
+  targetDate    DateTime? @map("target_date") @db.Date
+  ownerAgentId  String?  @map("owner_agent_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company     Company     @relation(fields: [companyId], references: [id])
+  companyGoal CompanyGoal @relation(fields: [companyGoalId], references: [id])
+  parent      Goal?       @relation("GoalTree", fields: [parentGoalId], references: [id])
+  children    Goal[]      @relation("GoalTree")
+  owner       Agent?      @relation(fields: [ownerAgentId], references: [id])
+  workOrders  WorkOrder[]
+
+  @@map("goals")
+}
+
+model Skill {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name        String   @unique @db.VarChar(100)
+  description String
+  content     String
+  keywords    String[]
+  filePath    String?  @map("file_path") @db.VarChar(300)
+  accessTier  String   @default("E") @map("access_tier") @db.Char(1)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  agents AgentSkill[]
+
+  @@map("skills")
+}
+
+model AgentSkill {
+  agentId String @map("agent_id") @db.Uuid
+  skillId String @map("skill_id") @db.Uuid
+
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  skill Skill @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@id([agentId, skillId])
+  @@map("agent_skills")
+}
